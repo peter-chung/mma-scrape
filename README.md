@@ -24,7 +24,8 @@ schema. The sync connects as a restricted role that can only access that schema.
 
 1. In the Supabase SQL editor, create the role (don't commit the password):
    `create role fightcenter_sync login password '<strong password>';`
-2. Run `db/migrations/001_init_fightcenter.sql` in the SQL editor (or with `psql`) as `postgres`.
+2. Run the files in `db/migrations/` in order (`001_…`, then `002_…`) in the SQL editor (or with
+   `psql`) as `postgres`.
    Migrations here are applied by hand. They are not part of that project's Supabase CLI
    history, so if the other app uses `supabase db pull`/`db diff`, limit those commands
    to its own schemas.
@@ -39,6 +40,7 @@ schema. The sync connects as a restricted role that can only access that schema.
 npm run backfill        # all history, run once locally
 npm run sync            # nightly window: events from the last 30 days + upcoming
 npm run sync -- --segments-only   # only re-match ESPN segment times
+npm run sync -- --predictions-only   # only re-sync the model's predictions
 npm run sync -- --segments-backfill [--since 2015-01-01] [--dry-run]
                         # one-time: ESPN card sections for past events that have none
 npm test                # matching unit tests
@@ -66,6 +68,15 @@ See `.env.example` for the environment variables.
 - `fighters`: bio, physical attributes, career and UFC records, career rate stats
 - `fights`: one row per fight, with `fight_order` (0 = main event) and the ESPN `card_segment`
 - `fight_stats`: one row per fighter per fight (participants, results and per-fight stats)
+- `fight_predictions`: the red corner's win probability per fight, from ufc-data-pipeline's
+  nightly model. `pre_fight` is the latest prediction made before the fight (upcoming fights,
+  and completed fights the model predicted live); `backtest` covers recent completed fights
+  from before live predictions began, scored by a model trained only on earlier fights.
+  Replaced on every sync.
+- `model_metrics`: one row per model run, with its backtest accuracy
+
+Predictions sync after the fights and before ESPN segments. If it fails, the rest of the sync
+is kept and `/sync` answers 500.
 
 RLS allows public `select` only (what fyte-center uses); writes are limited to the
 `fightcenter_sync` role.
@@ -74,6 +85,7 @@ RLS allows public `select` only (what fyte-center uses); writes are limited to t
 
 #### POST /sync
 
-Requires `x-api-key` (`ADMIN_API_KEY`, or `SCRAPER_KEY`). Runs the BigQuery sync, then the ESPN
-segment match, and returns a JSON summary. Answers 500 if the ESPN step failed or looks broken
-(no ESPN events, or none matched), even though the BigQuery part is saved.
+Requires `x-api-key` (`ADMIN_API_KEY`, or `SCRAPER_KEY`). Runs the BigQuery sync, then the
+predictions sync and the ESPN segment match, and returns a JSON summary. Answers 500 if the
+predictions step failed, or the ESPN step failed or looks broken (no ESPN events, or none
+matched), even though the BigQuery part is saved.
