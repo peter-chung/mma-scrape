@@ -3,6 +3,7 @@
 //   node scripts/sync.js --backfill   all history (run once, locally — too long for Vercel)
 //   node scripts/sync.js --since 2025-01-01
 //   node scripts/sync.js --segments-only   just re-match ESPN segment times
+//   node scripts/sync.js --predictions-only   just re-sync the model's predictions
 //   node scripts/sync.js --segments-backfill [--since 2015-01-01] [--dry-run]
 //       one-time: ESPN card sections for past events that have none
 //       (--dry-run matches and reports without writing)
@@ -13,6 +14,7 @@ require("dotenv").config(fs.existsSync(envPath) ? { path: envPath } : undefined)
 
 const runSync = require("../utils/runSync");
 const { syncEspnSegments, backfillEspnSegments } = require("../utils/matchSegments");
+const { syncPredictions } = require("../utils/syncPredictions");
 const { closePool } = require("../utils/db");
 
 function parseSince(argv) {
@@ -28,6 +30,9 @@ function parseSince(argv) {
 }
 
 function parseArgs(argv) {
+  if (argv.includes("--predictions-only")) {
+    return { mode: "predictions" };
+  }
   if (argv.includes("--segments-only")) {
     return { mode: "segments" };
   }
@@ -48,7 +53,9 @@ function parseArgs(argv) {
 async function main() {
   const { mode, ...options } = parseArgs(process.argv.slice(2));
   const summary =
-    mode === "segments"
+    mode === "predictions"
+      ? await syncPredictions()
+      : mode === "segments"
       ? await syncEspnSegments()
       : mode === "segments-backfill"
         ? await backfillEspnSegments(options)

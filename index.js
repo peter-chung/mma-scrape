@@ -42,11 +42,12 @@ async function handleSync(req, res) {
     const summary = await runSync();
     console.log("sync finished", JSON.stringify(summary));
 
-    // The BigQuery sync is saved either way, but a failed or empty ESPN step
-    // answers 500 so cron-job.org's failure email fires. The body still has
-    // the full summary (visible in its job history).
+    // The BigQuery sync is saved either way, but a failed predictions step or
+    // a failed or empty ESPN step answers 500 so cron-job.org's failure email
+    // fires. The body still has the full summary (visible in its job history).
     const segmentProblems = summary.segments.error || summary.segments.warnings?.length;
-    return res.status(segmentProblems ? 500 : 200).json(summary);
+    const problems = segmentProblems || summary.predictions.error;
+    return res.status(problems ? 500 : 200).json(summary);
   } catch (err) {
     return sendServerError(res, err);
   }

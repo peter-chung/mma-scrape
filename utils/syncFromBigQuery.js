@@ -372,6 +372,9 @@ async function syncFromBigQuery({ since = isoDateDaysAgo(NIGHTLY_LOOKBACK_DAYS) 
 
 module.exports = {
   syncFromBigQuery,
+  getBigQueryClient,
+  bqTable,
+  unwrap,
   toFightStatsRows,
   splitCancelledEvents,
   NIGHTLY_LOOKBACK_DAYS,
