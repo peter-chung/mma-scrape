@@ -98,6 +98,13 @@ const FIGHT_COLUMNS = [
 
 const FIGHT_STATS_COLUMNS = ["fight_id", "fighter_id", "corner", ...FIGHT_STAT_COLUMNS];
 
+// Per-round rows from fct_fight_rounds carry the same stats as the totals,
+// minus the result and the two percentages.
+const ROUND_STAT_COLUMNS = FIGHT_STAT_COLUMNS.filter(
+  (column) => !["result", "sig_str_pct", "td_pct"].includes(column)
+);
+const FIGHT_ROUND_STATS_COLUMNS = ["fight_id", "fighter_id", "corner", "round", ...ROUND_STAT_COLUMNS];
+
 /**
  * Credentials: GCP_SA_KEY_B64 (base64 of the service account JSON key) when
  * set. Otherwise falls back to Application Default Credentials, which is handy
@@ -150,6 +157,16 @@ async function queryFights(bigquery, since) {
     query: `select * from ${bqTable("fct_fights")} where @since is null or event_date >= @since`,
     // With types: DATE the client silently sends a plain string as NULL, so
     // wrap it in BigQuery.date(); null still needs the explicit type.
+    params: { since: since === null ? null : BigQuery.date(since) },
+    types: { since: "DATE" },
+  });
+  return rows;
+}
+
+async function queryFightRounds(bigquery, since) {
+  const [rows] = await bigquery.query({
+    query: `select * from ${bqTable("fct_fight_rounds")}
+      where (@since is null or event_date >= @since) and event_status != 'cancelled'`,
     params: { since: since === null ? null : BigQuery.date(since) },
     types: { since: "DATE" },
   });
@@ -247,6 +264,31 @@ function toFightStatsRows(row) {
 }
 
 /**
+ * fight_round_stats rows for the fight_stats rows being written. A round row
+ * whose fighter isn't in this sync's fight_stats (a fight outside the synced
+ * set, or a corner whose fighter changed) is dropped, so the foreign key to
+ * fight_stats always holds.
+ */
+function toFightRoundStatsRows(roundRows, fightStats) {
+  const participants = new Set(fightStats.map((stat) => `${stat.fight_id}|${stat.fighter_id}`));
+
+  return roundRows
+    .filter((row) => participants.has(`${row.fight_id}|${row.fighter_id}`))
+    .map((row) => {
+      const stats = {
+        fight_id: row.fight_id,
+        fighter_id: row.fighter_id,
+        corner: row.corner,
+        round: row.round,
+      };
+      ROUND_STAT_COLUMNS.forEach((column) => {
+        stats[column] = row[column];
+      });
+      return stats;
+    });
+}
+
+/**
  * Separates fights of events the warehouse marks 'cancelled' (gone from
  * ufcstats' schedule) from everything else.
  */
@@ -278,7 +320,10 @@ async function syncFromBigQuery({ since = isoDateDaysAgo(NIGHTLY_LOOKBACK_DAYS) 
   const bigquery = getBigQueryClient();
   const isBackfill = since === null;
 
-  const allFightRows = await queryFights(bigquery, since);
+  const [allFightRows, roundRows] = await Promise.all([
+    queryFights(bigquery, since),
+    queryFightRounds(bigquery, since),
+  ]);
 
   if (!allFightRows.length) {
     throw new Error(`BigQuery returned no fights since ${since ?? "the beginning"}`);
@@ -309,6 +354,7 @@ async function syncFromBigQuery({ since = isoDateDaysAgo(NIGHTLY_LOOKBACK_DAYS) 
   const events = [...new Map(fightRows.map((row) => [row.event_id, toEventRow(row)])).values()];
   const fights = fightRows.map(toFightRow);
   const fightStats = fightRows.flatMap(toFightStatsRows);
+  const fightRoundStats = toFightRoundStatsRows(roundRows, fightStats);
 
   const eventIds = events.map((event) => event.event_id);
   const fightIds = fights.map((fight) => fight.fight_id);
@@ -344,9 +390,11 @@ async function syncFromBigQuery({ since = isoDateDaysAgo(NIGHTLY_LOOKBACK_DAYS) 
     );
 
     // Replace participants/stats wholesale for synced fights, so a late
-    // opponent swap can't leave a stale fighter row behind.
+    // opponent swap can't leave a stale fighter row behind. Their per-round
+    // rows cascade with them and are re-inserted after.
     await client.query(`delete from ${table("fight_stats")} where fight_id = any($1)`, [fightIds]);
     await insertRows(client, "fight_stats", FIGHT_STATS_COLUMNS, fightStats);
+    await insertRows(client, "fight_round_stats", FIGHT_ROUND_STATS_COLUMNS, fightRoundStats);
 
     // Events ufcstats dropped from its schedule; fights and fight_stats cascade.
     const cancelled = await client.query(
@@ -359,6 +407,7 @@ async function syncFromBigQuery({ since = isoDateDaysAgo(NIGHTLY_LOOKBACK_DAYS) 
       events: events.length,
       fights: fights.length,
       fightStats: fightStats.length,
+      fightRoundStats: fightRoundStats.length,
       fighters: fighters.length,
       stubFightersInserted: stubsInserted,
       fightsRemoved: removed.rowCount,
@@ -376,6 +425,7 @@ module.exports = {
   bqTable,
   unwrap,
   toFightStatsRows,
+  toFightRoundStatsRows,
   splitCancelledEvents,
   NIGHTLY_LOOKBACK_DAYS,
 };

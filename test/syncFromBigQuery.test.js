@@ -1,6 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { toFightStatsRows, splitCancelledEvents } = require("../utils/syncFromBigQuery");
+const {
+  toFightStatsRows,
+  toFightRoundStatsRows,
+  splitCancelledEvents,
+} = require("../utils/syncFromBigQuery");
 
 test("splitCancelledEvents drops cancelled events' fights and lists their ids", () => {
   const { fightRows, cancelledEventIds } = splitCancelledEvents([
@@ -50,5 +54,56 @@ test("toFightStatsRows skips a corner with no fighter (opponent TBD)", () => {
       ({ fighter_id, corner }) => ({ fighter_id, corner })
     ),
     [{ fighter_id: "b", corner: 2 }]
+  );
+});
+
+test("toFightRoundStatsRows keeps round stats and drops warehouse-only columns", () => {
+  const [row] = toFightRoundStatsRows(
+    [
+      {
+        fight_round_id: "f1-1-2",
+        fight_id: "f1",
+        event_id: "e1",
+        fighter_id: "a",
+        corner: 1,
+        round: 2,
+        sig_str_landed: 12,
+        sig_str_attempted: 20,
+        knockdowns: 1,
+        event_date: { value: "2026-01-01" },
+        event_status: "completed",
+      },
+    ],
+    [{ fight_id: "f1", fighter_id: "a" }]
+  );
+
+  assert.equal(row.round, 2);
+  assert.equal(row.corner, 1);
+  assert.equal(row.sig_str_landed, 12);
+  assert.equal(row.knockdowns, 1);
+  assert.ok(!("fight_round_id" in row));
+  assert.ok(!("event_date" in row));
+  assert.ok(!("result" in row));
+  assert.ok(!("sig_str_pct" in row));
+});
+
+test("toFightRoundStatsRows drops rounds for fighters not in this sync's fight_stats", () => {
+  const rows = toFightRoundStatsRows(
+    [
+      { fight_id: "f1", fighter_id: "a", corner: 1, round: 1 },
+      // the fighter on this corner changed since the fight was scraped
+      { fight_id: "f1", fighter_id: "old", corner: 2, round: 1 },
+      // a fight outside the synced set
+      { fight_id: "f9", fighter_id: "a", corner: 1, round: 1 },
+    ],
+    [
+      { fight_id: "f1", fighter_id: "a" },
+      { fight_id: "f1", fighter_id: "b" },
+    ]
+  );
+
+  assert.deepEqual(
+    rows.map(({ fight_id, fighter_id }) => `${fight_id}|${fighter_id}`),
+    ["f1|a"]
   );
 });
