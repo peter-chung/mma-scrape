@@ -39,7 +39,14 @@ function requireApiKey(req, res, next) {
 async function handleSync(req, res) {
   try {
     console.log("sync started");
-    const summary = await runSync();
+    // The pipeline workflow posts { trigger: "pipeline", github_run_id, dbt };
+    // cron-job.org's backup call sends no body.
+    const body = req.body ?? {};
+    const summary = await runSync({
+      trigger: body.trigger === "pipeline" ? "pipeline" : "cron",
+      githubRunId: body.github_run_id,
+      dbt: body.dbt,
+    });
     console.log("sync finished", JSON.stringify(summary));
 
     // The BigQuery sync is saved either way, but a failed predictions step or
