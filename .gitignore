@@ -2,3 +2,24 @@
 .env.local
 node_modules
 
+
+# Environment files (keep the template tracked)
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Database dumps and exported data (migrations in db/migrations stay tracked)
+*.dump
+*.backup
+db/dumps/
+*.csv
+
+# Supabase CLI local state
+supabase/.temp/
+supabase/.branches/
+
+# Claude Code: per-machine settings and personal notes (CLAUDE.md is shared)
+.claude/settings.local.json
+CLAUDE.local.md
