@@ -24,7 +24,7 @@ schema. The sync connects as a restricted role that can only access that schema.
 
 1. In the Supabase SQL editor, create the role (don't commit the password):
    `create role fightcenter_sync login password '<strong password>';`
-2. Run the files in `db/migrations/` in order (`001_…`, `002_…`, then `003_…`) in the SQL editor (or with
+2. Run the files in `db/migrations/` in order (`001_…`, `002_…`, …) in the SQL editor (or with
    `psql`) as `postgres`.
    Migrations here are applied by hand. They are not part of that project's Supabase CLI
    history, so if the other app uses `supabase db pull`/`db diff`, limit those commands
