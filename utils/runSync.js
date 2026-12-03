@@ -1,12 +1,14 @@
 const { syncFromBigQuery } = require("./syncFromBigQuery");
 const { syncEspnSegments } = require("./matchSegments");
 const { syncPredictions } = require("./syncPredictions");
+const { syncInsights } = require("./syncInsights");
 const { recordPipelineRun } = require("./pipelineRuns");
 
 /**
- * BigQuery (primary) first, then the model's predictions, then ESPN segment
- * times layered on top. A failed predictions or ESPN step doesn't undo the
- * BigQuery sync: fyte-center works without either (no win-probability bar;
+ * BigQuery (primary) first, then the model's predictions and the insights
+ * page's data, then ESPN segment times layered on top. A failed predictions,
+ * insights or ESPN step doesn't undo the BigQuery sync: fyte-center works
+ * without any of them (no win-probability bar; an empty insights page;
  * unmatched fights render as "Unassigned Fights").
  *
  * Every run, successful or not, is recorded in pipeline_runs for
@@ -46,6 +48,15 @@ async function syncSteps(syncOptions, startedAt) {
     predictions = { error: err.message };
   }
 
+  // The /insights page's data stories. Like predictions, optional for the site.
+  let insights;
+  try {
+    insights = await syncInsights();
+  } catch (err) {
+    console.error("Insights sync failed:", err.message);
+    insights = { error: err.message };
+  }
+
   let segments;
   try {
     segments = await syncEspnSegments();
@@ -54,7 +65,7 @@ async function syncSteps(syncOptions, startedAt) {
     segments = { error: err.message };
   }
 
-  return { bigquery, predictions, segments, durationMs: Date.now() - startedAt };
+  return { bigquery, predictions, insights, segments, durationMs: Date.now() - startedAt };
 }
 
 module.exports = runSync;

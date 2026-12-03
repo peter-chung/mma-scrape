@@ -45,7 +45,7 @@ function sanitizeRunId(value) {
 
 /**
  * How a run went, from runSync's summary: failed if the fights sync threw,
- * partial if predictions or ESPN segments had problems, else success.
+ * partial if predictions, insights or ESPN segments had problems, else success.
  */
 function runStatus(summary, error) {
   if (error || !summary?.bigquery) {
@@ -53,7 +53,9 @@ function runStatus(summary, error) {
   }
 
   const segmentProblems = summary.segments?.error || summary.segments?.warnings?.length;
-  return segmentProblems || summary.predictions?.error ? "partial" : "success";
+  return segmentProblems || summary.predictions?.error || summary.insights?.error
+    ? "partial"
+    : "success";
 }
 
 /** The pipeline_runs row for one sync run. */
