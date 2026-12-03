@@ -13,6 +13,7 @@ test("runStatus: success, partial or failed", () => {
   assert.equal(runStatus({ ...okSummary, predictions: { error: "boom" } }, null), "partial");
   assert.equal(runStatus({ ...okSummary, segments: { warnings: ["no ESPN card"] } }, null), "partial");
   assert.equal(runStatus({ ...okSummary, segments: { error: "timeout" } }, null), "partial");
+  assert.equal(runStatus({ ...okSummary, insights: { error: "no such table" } }, null), "partial");
   assert.equal(runStatus(null, new Error("BigQuery down")), "failed");
 });
 
