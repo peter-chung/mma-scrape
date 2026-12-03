@@ -1,21 +1,48 @@
-
 # mma-scrape
 
-Nightly sync for FightCenter. UFC events, matchups and fighter stats come from the
-[ufc-data-pipeline](../ufc-data-pipeline) BigQuery warehouse (`analytics.fct_fights`,
-`analytics.dim_fighters`) and are synced into Supabase Postgres. ESPN's public scoreboard API
-is used for one thing only: which broadcast segment (Main Card / Prelims / Early Prelims) each
-fight is on and when that segment starts, matched onto fights by event date (±1 day) and
-fighter-name pair.
+[![ci](https://github.com/peter-chung/mma-scrape/actions/workflows/ci.yml/badge.svg)](https://github.com/peter-chung/mma-scrape/actions/workflows/ci.yml)
 
-[fyte-center](https://fyte-center.vercel.app/) reads the synced tables straight from Supabase;
-this service only writes them.
+The sync service for **[FyteCenter](https://fyte-center.vercel.app)**. Each night it copies:
+- UFC events, matchups, fighter stats, per-round stats, model predictions and insight tables, from the [ufc-data-pipeline](https://github.com/peter-chung/ufc-data-pipeline) BigQuery warehouse
+- each fight's broadcast segment and start time, from ESPN (Main Card / Prelims / Early Prelims, matched by event date ±1 day and fighter-name pair)
+
+It writes everything into the Supabase Postgres database that [fyte-center](https://github.com/peter-chung/fyte-center) reads, and records every run for the site's public [pipeline status page](https://fyte-center.vercel.app/status). The site only reads; this service is the only writer.
+
+```mermaid
+flowchart LR
+    pipeline["ufc-data-pipeline<br/>GitHub Actions"] -->|"POST /sync<br/>(dbt results)"| sync
+    bq[("BigQuery<br/>analytics")] --> sync["mma-scrape<br/>Express · Vercel"]
+    espn["ESPN scoreboard API"] --> sync
+    cron["cron-job.org<br/>6 AM backup"] -->|POST /sync| sync
+    sync --> pg[("Supabase Postgres<br/>fightcenter schema")]
+    pg --> site["fyte-center"]
+```
+
+## Design
+
+- **One transaction for the core data.** Fighters, events, fights and per-fighter stats are written in a single transaction, so the site never sees half a sync.
+  - **Wholesale replace:** stats for each synced fight are deleted and re-inserted rather than patched, so a late opponent swap can't leave a stale row behind.
+  - **Cascades:** per-round stats cascade from their fight stats through a composite foreign key.
+- **Optional steps can't break the core sync.** Predictions, insights and ESPN segments each run after the fights are saved. A failure is reported in the summary and recorded as a *partial* run, but the fights stay saved.
+- **Every run is recorded.** `pipeline_runs` stores each run with:
+  - when it ran and what triggered it (nightly pipeline, cron backup or manual)
+  - its status: success, partial or failed
+  - the row counts written
+  - the dbt results the pipeline sends
+
+  Recording is non-fatal too.
+- **Untrusted input is narrowed.** The `/sync` body only contributes known numeric fields and dbt's freshness statuses to what's stored, so it can't put arbitrary content on the public status page.
+- **Least privilege.** The service connects as `fightcenter_sync`, a role with rights only on the `fightcenter` schema, inside a Supabase project shared with another app.
+  - **Public reads:** row-level security allows the public role to `select` only.
+  - **Private errors:** `pipeline_runs.error` is withheld from the public through column-level grants.
+- **Verified TLS.** In production, the database connection verifies Supabase's certificate against its root CA. Without it, the service refuses to start rather than send the password over an unverified connection.
 
 ## Technology
 
 - Supabase Postgres (`pg`) for serving storage, schema in `db/migrations/`
 - BigQuery (`@google-cloud/bigquery`) as the source of truth
 - Express (single `POST /sync` endpoint, deployed on Vercel)
+- Node's built-in test runner; CI runs it on every pull request
 
 ## Database setup
 
@@ -24,11 +51,13 @@ schema. The sync connects as a restricted role that can only access that schema.
 
 1. In the Supabase SQL editor, create the role (don't commit the password):
    `create role fightcenter_sync login password '<strong password>';`
-2. Run the files in `db/migrations/` in order (`001_…`, `002_…`, …) in the SQL editor (or with
+2. Run the files in `db/migrations/` in order in the SQL editor (or with
    `psql`) as `postgres`.
    Migrations here are applied by hand. They are not part of that project's Supabase CLI
    history, so if the other app uses `supabase db pull`/`db diff`, limit those commands
-   to its own schemas.
+   to its own schemas. They are:
+   `001` core tables, roles and RLS · `002` predictions and model metrics ·
+   `003` per-round stats · `004` pipeline runs · `005` insights.
 3. Set `SUPABASE_DB_URL` to the transaction-pooler URL with username
    `fightcenter_sync.<project-ref>` (see `.env.example`).
 4. For fyte-center's reads, `fightcenter` is listed under Dashboard → Data API → Settings →
@@ -43,7 +72,7 @@ npm run sync -- --segments-only   # only re-match ESPN segment times
 npm run sync -- --predictions-only   # only re-sync the model's predictions
 npm run sync -- --segments-backfill [--since 2015-01-01] [--dry-run]
                         # one-time: ESPN card sections for past events that have none
-npm test                # matching unit tests
+npm test                # unit tests (sync mapping, run recording, segment matching, predictions)
 ```
 
 ESPN only keeps distinct per-section start times for past events from about 2016 on, so the
@@ -74,9 +103,16 @@ See `.env.example` for the environment variables.
   from before live predictions began, scored by a model trained only on earlier fights.
   Replaced on every sync.
 - `model_metrics`: one row per model run, with its backtest accuracy
+- `fight_round_stats`: one row per fighter per round, from `fct_fight_rounds`. Tied to its
+  `fight_stats` row, so replacing a fight's stats replaces its rounds too
+- `insights`: one row per ufc-data-pipeline insight model, holding its rows as a JSON array,
+  for fyte-center's `/insights` page. Replaced on every sync
+- `pipeline_runs`: one row per sync run (see Design), kept for 180 days. Everything but `error`
+  is publicly readable
 
-Predictions sync after the fights and before ESPN segments. If it fails, the rest of the sync
-is kept and `/sync` answers 500.
+Predictions and insights sync after the fights and before ESPN segments. If either fails, the
+rest of the sync is kept and the run is recorded as partial; a failed predictions step also
+makes `/sync` answer 500.
 
 RLS allows public `select` only (what fyte-center uses); writes are limited to the
 `fightcenter_sync` role.
@@ -86,6 +122,9 @@ RLS allows public `select` only (what fyte-center uses); writes are limited to t
 #### POST /sync
 
 Requires `x-api-key` (`ADMIN_API_KEY`, or `SCRAPER_KEY`). Runs the BigQuery sync, then the
-predictions sync and the ESPN segment match, and returns a JSON summary. Answers 500 if the
+predictions and insights syncs and the ESPN segment match, records the run, and returns a JSON
+summary. The pipeline sends an optional JSON body,
+`{ "trigger": "pipeline", "github_run_id": 123, "dbt": { "models": 15, "tests_passed": 49, … } }`,
+which is saved with the run; a call without a body is recorded as the cron backup. Answers 500 if the
 predictions step failed, or the ESPN step failed or looks broken (no ESPN events, or none
 matched), even though the BigQuery part is saved.
