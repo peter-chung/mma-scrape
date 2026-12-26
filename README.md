@@ -42,7 +42,7 @@ flowchart LR
 - Supabase Postgres (`pg`) for serving storage, schema in `db/migrations/`
 - BigQuery (`@google-cloud/bigquery`) as the source of truth
 - Express (single `POST /sync` endpoint, deployed on Vercel)
-- Node's built-in test runner; CI runs it on every pull request
+- Node's built-in test runner; CI runs the unit and integration tests on every pull request
 
 ## Database setup
 
@@ -73,6 +73,7 @@ npm run sync -- --predictions-only   # only re-sync the model's predictions
 npm run sync -- --segments-backfill [--since 2015-01-01] [--dry-run]
                         # one-time: ESPN card sections for past events that have none
 npm test                # unit tests (sync mapping, run recording, segment matching, predictions)
+npm run test:integration   # the API and SQL against a real Postgres (see Integration tests)
 ```
 
 ESPN only keeps distinct per-section start times for past events from about 2016 on, so the
@@ -90,6 +91,28 @@ job at 6 AM makes the same call as a backup and emails on failure. The same requ
 sync by hand.
 
 See `.env.example` for the environment variables.
+
+## Integration tests
+
+`test/integration/` calls `POST /sync` over HTTP and checks what lands in a real Postgres. Each
+run creates its own database, applies the files in `db/migrations/`, connects as the restricted
+`fightcenter_sync` role and drops the database at the end. BigQuery and ESPN are replaced with
+fixed responses. The tests cover:
+
+- the API key check
+- data going from the warehouse and ESPN through to each table
+- running the sync twice without duplicates
+- changed details, opponent swaps, dropped fights and cancelled events
+- rolling back a sync that fails partway
+- keeping the fights when the predictions step fails
+- what the public role can and can't access
+
+They need a local Postgres server, and refuse to run against any other host:
+
+```
+docker run --rm -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17
+TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres npm run test:integration
+```
 
 ## Tables (schema `fightcenter`)
 
